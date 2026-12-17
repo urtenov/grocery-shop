@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<!--
+  Frontend — отдельный микросервис с веб-интерфейсом магазина.
+  Это обычная HTML-страница, её отдаёт свой контейнер nginx (сервис "frontend").
+  Страница ничего не знает о сервисах по отдельности: все запросы идут
+  через API gateway по относительным адресам (/products, /cart, /orders).
+-->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Продуктовый магазин</title>
+<style>
+  :root { --ink:#1f2933; --muted:#616e7c; --line:#e4e7eb; --bg:#f5f7fa; --accent:#0f766e; --warn:#b45309; --err:#b91c1c; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:var(--ink); color:#fff; padding:16px 28px; display:flex; align-items:center; gap:24px; flex-wrap:wrap; }
+  header h1 { font-size:20px; margin:0; font-weight:600; }
+  header label { font-size:14px; opacity:.85; }
+  header select { margin-left:6px; padding:4px 8px; border-radius:6px; border:0; font-size:14px; }
+  #source { margin-left:auto; font-size:13px; padding:5px 10px; border-radius:999px; background:#323f4b; }
+  main { display:grid; grid-template-columns: 1fr 360px; gap:24px; padding:24px 28px; max-width:1200px; margin:0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  h2 { font-size:17px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap:12px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px; display:flex; flex-direction:column; gap:6px; }
+  .cat { font-size:12px; color:var(--muted); }
+  .name { font-weight:600; }
+  .price { font-size:18px; font-weight:600; }
+  .stock { font-size:13px; color:var(--muted); }
+  .stock.low { color:var(--warn); }
+  button { font:inherit; font-size:14px; padding:7px 12px; border-radius:7px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer; }
+  button.ghost { background:#fff; color:var(--accent); }
+  button.link { border:0; background:none; color:var(--err); padding:0 4px; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .row input { width:56px; padding:6px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  aside > section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .line { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .total { display:flex; justify-content:space-between; font-weight:600; margin:12px 0; }
+  .empty { color:var(--muted); font-size:14px; }
+  #msg { min-height:20px; font-size:14px; margin-top:8px; }
+  #msg.ok { color:var(--accent); } #msg.err { color:var(--err); }
+  .muted { color:var(--muted); font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Продуктовый магазин</h1>
+  <label>Покупатель:
+    <select id="user">
+      <option value="1">Пользователь 1</option>
+      <option value="2">Пользователь 2</option>
+      <option value="3">Пользователь 3</option>
+    </select>
+  </label>
+  <span id="source">каталог не загружен</span>
+</header>
+
+<main>
+  <section>
+    <div class="row" style="justify-content:space-between; margin-bottom:12px">
+      <h2 style="margin:0">Каталог</h2>
+      <button class="ghost" id="reload">Обновить каталог</button>
+    </div>
+    <div class="grid" id="products"></div>
+  </section>
+
+  <aside>
+    <section>
+      <h2>Корзина</h2>
+      <div id="cart"></div>
+      <div class="total"><span>Итого</span><span id="total">0 ₽</span></div>
+      <button id="checkout" style="width:100%">Оформить заказ</button>
+      <div id="msg"></div>
+      <p class="muted" id="ttl"></p>
+    </section>
+    <section>
+      <h2>Мои заказы</h2>
+      <div id="orders"></div>
+    </section>
+  </aside>
+</main>
+
+<script>
+  // Все адреса относительные: запрос уходит на тот же хост (gateway, порт 8080),
+  // а nginx уже решает, в какой микросервис его передать.
+  const $ = (id) => document.getElementById(id);
+  const rub = (n) => n.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " ₽";
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  let products = [];
+
+  const user = () => $("user").value;
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || ("Ошибка " + response.status));
+    return data;
+  }
+
+  function say(text, kind) { $("msg").textContent = text; $("msg").className = kind || ""; }
+
+  // ---------- Каталог: catalog-service (PostgreSQL + кэш Redis) ----------
+  async function loadProducts() {
+    const data = await api("/products");
+    products = data.items;
+    const fromCache = data.source.includes("cache");
+    $("source").textContent = (fromCache ? "из кэша Redis" : "из PostgreSQL") + " · " + data.response_time_ms + " мс";
+    $("source").style.background = fromCache ? "#0f766e" : "#323f4b";
+    $("products").innerHTML = products.map((p) => `
+      <div class="card">
+        <span class="cat">${esc(p.category)}</span>
+        <span class="name">${esc(p.name)}</span>
+        <span class="price">${rub(p.price)}</span>
+        <span class="stock ${p.stock <= 3 ? "low" : ""}">${p.stock > 0 ? "В наличии: " + p.stock + " шт." : "Нет в наличии"}</span>
+        <div class="row">
+          <input type="number" min="1" value="1" id="q${p.id}">
+          <button onclick="addToCart(${p.id})">В корзину</button>
+        </div>
+      </div>`).join("");
+  }
+
+  // ---------- Корзина: cart-service (Redis) ----------
+  async function loadCart() {
+    const cart = await api("/cart/" + user());
+    let total = 0;
+    $("cart").innerHTML = cart.items.length ? cart.items.map((item) => {
+      const p = products.find((x) => x.id === item.product_id);
+      const name = p ? p.name : "Товар №" + item.product_id;
+      const sum = p ? p.price * item.quantity : 0;
+      total += sum;
+      return `<div class="line"><span>${esc(name)} × ${item.quantity}</span>
+              <span>${p ? rub(sum) : ""}<button class="link" title="Убрать" onclick="removeFromCart(${item.product_id})">✕</button></span></div>`;
+    }).join("") : '<p class="empty">Корзина пуста</p>';
+    $("total").textContent = rub(total);
+    $("checkout").disabled = cart.items.length === 0;
+    $("ttl").textContent = cart.items.length ? "Корзина хранится в Redis ещё " + Math.round(cart.expires_in_seconds / 3600) + " ч." : "";
+  }
+
+  async function addToCart(id) {
+    const quantity = parseInt($("q" + id).value, 10) || 1;
+    try {
+      await api("/cart/" + user() + "/items", { method: "POST", body: JSON.stringify({ product_id: id, quantity }) });
+      say("Добавлено в корзину", "ok");
+      await loadCart();
+    } catch (e) { say(e.message, "err"); }
+  }
+
+  async function removeFromCart(id) {
+    await api("/cart/" + user() + "/items/" + id, { method: "DELETE" });
+    await loadCart();
+  }
+
+  // ---------- Заказы: order-service (PostgreSQL + RabbitMQ) ----------
+  async function checkout() {
+    $("checkout").disabled = true;
+    try {
+      const order = await api("/orders", { method: "POST", body: JSON.stringify({ user_id: Number(user()) }) });
+      say("Заказ №" + order.id + " на " + rub(order.total) + " оформлен. Уведомление отправлено через RabbitMQ.", "ok");
+    } catch (e) { say(e.message, "err"); }
+    await refresh();
+  }
+
+  async function loadOrders() {
+    const orders = await api("/orders?user_id=" + user());
+    $("orders").innerHTML = orders.length ? orders.map((o) => `
+      <div class="line"><span>№${o.id} · ${new Date(o.created_at).toLocaleString("ru-RU")}</span><span>${rub(o.total)}</span></div>`).join("")
+      : '<p class="empty">Заказов пока нет</p>';
+  }
+
+  async function refresh() {
+    try {
+      await loadProducts();
+      await Promise.all([loadCart(), loadOrders()]);
+    } catch (e) { say(e.message, "err"); }
+  }
+
+  $("reload").onclick = refresh;
+  $("checkout").onclick = checkout;
+  $("user").onchange = () => { say(""); refresh(); };
+  refresh();
+</script>
+</body>
+</html>
