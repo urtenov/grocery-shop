@@ -1,0 +1,41 @@
+# =====================================================================
+# АЛЕРТ (сбой): компонент магазина потерял связь с базой, кэшем или брокером,
+# PostgreSQL переключился на резервный узел, HAProxy исключил копию каталога.
+# Срабатывает на ПЕРВУЮ такую запись в логах.
+#
+# Проверка: docker compose stop redis
+#           и открыть корзину / каталог (сервисы напишут «Нет связи с Redis»),
+#           через 10–20 с: docker compose logs elastalert | findstr АЛЕРТ
+#           (Linux / macOS: | grep АЛЕРТ). Потом: docker compose start redis
+# =====================================================================
+name: "АЛЕРТ: сбой компонента магазина"
+type: frequency
+index: shop-logs-*
+num_events: 1                 # достаточно одного события
+timeframe:
+  minutes: 1
+
+filter:
+  - query:
+      query_string:
+        query: >-
+          message:("Нет связи с PostgreSQL" OR "Нет связи с Redis"
+          OR "Не удалось отправить событие в RabbitMQ"
+          OR "ПЕРЕКЛЮЧЕНИЕ" OR "primary недоступен" OR "is DOWN")
+
+query_key: service            # отдельный алерт для каждого сервиса
+realert:
+  minutes: 1                  # не повторять для того же сервиса чаще раза в минуту
+
+alert_subject: "АЛЕРТ: сбой в сервисе {0}"
+alert_subject_args: [service]
+alert_text: |
+  АЛЕРТ (сбой): сервис {0} сообщает о потере связи с зависимым компонентом.
+  Время: {1}
+  Сообщение: {2}
+  Что делать: проверить контейнер (docker compose ps), его firewall (fw show) и логи в Kibana.
+alert_text_args: ["service", "@timestamp", "message"]
+alert_text_type: alert_text_only
+
+alert:
+  - debug                     # запись в журнал ElastAlert (docker compose logs elastalert)

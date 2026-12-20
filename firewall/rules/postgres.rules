@@ -1,0 +1,13 @@
+# Кто может подключаться к PostgreSQL (оба узла, сегмент data, порт 5432)
+# источник      порт   описание
+10.20.3.21      5432   catalog-1 -> postgres
+10.20.3.26      5432   catalog-2 -> postgres
+10.20.3.27      5432   catalog-3 -> postgres
+10.20.3.23      5432   order-service -> postgres
+10.20.3.25      5432   auth-service -> postgres
+10.20.3.31      5432   postgres-1 replication
+10.20.3.34      5432   postgres-2 replication
+10.20.3.35      5432   pg-failover -> postgres
+10.20.3.38      5432   pg-backup -> postgres
+10.20.3.41      5432   postgres-exporter-1 -> postgres (этап 9)
+10.20.3.42      5432   postgres-exporter-2 -> postgres (этап 9)

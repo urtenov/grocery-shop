@@ -2,3 +2,5 @@ fastapi==0.163.0
 uvicorn==0.54.0
 psycopg[binary]==3.3.9
 redis==8.1.0
+PyJWT==2.10.1
+prometheus-client==0.21.1

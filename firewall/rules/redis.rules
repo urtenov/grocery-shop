@@ -1,0 +1,7 @@
+# Кто может подключаться к Redis (сегмент data, порт 6379)
+# источник      порт   описание
+10.20.3.21      6379   catalog-1 -> redis (cache)
+10.20.3.26      6379   catalog-2 -> redis (cache)
+10.20.3.27      6379   catalog-3 -> redis (cache)
+10.20.3.22      6379   cart-service -> redis (carts)
+10.20.3.43      6379   redis-exporter -> redis (этап 9)

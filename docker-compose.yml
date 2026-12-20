@@ -1,113 +1,703 @@
-# Рецепт запуска всего магазина одной командой:  docker compose up --build
-# Каждый блок в "services" — это отдельный контейнер.
+name: grocery-shop-final            # имя проекта (префикс контейнеров и сетей)
+
+# Продуктовый интернет-магазин на микросервисах — итоговая версия.
+# Запуск всего проекта одной командой:  docker compose up --build
+#
+# ЭТАП 4. Сети разделены на сегменты (docs/04-network-firewall.md):
+#   dmz   10.20.1.0/24  — то, что смотрит на пользователя: gateway, frontend, tester
+#   app   10.20.2.0/24  — API микросервисов, балансировщик
+#   data  10.20.3.0/24  — данные: PostgreSQL, Redis, RabbitMQ (internal: без выхода в интернет)
+#   mon   10.20.4.0/24  — мониторинг: Prometheus, Grafana, экспортёры, ELK
+#   mgmt  10.20.5.0/24  — администрирование: веб-панели RabbitMQ
+# У каждого контейнера постоянный IP; каждый сервис защищён firewall-контейнером fw-<имя> (iptables).
+#
+# ЭТАП 5. Надёжность (docs/05-reliability.md): PostgreSQL primary + standby с автоматическим
+#   переключением (pg-failover), резервные копии (pg-backup), кластер RabbitMQ из трёх узлов.
+# ЭТАП 6. Балансировка (docs/06-load-balancing.md): три копии catalog-service за HAProxy,
+#   нагрузочный тест Locust: docker compose run --rm loadtest
+# ЭТАП 7. Встроенная защита (docs/07-rbac-acl-tls.md): auth-service (пользователи, роли, токены),
+#   ACL на шлюзе, весь трафик магазина по HTTPS: https://localhost:8443
+# ЭТАП 8. WAF (docs/08-waf.md): ModSecurity в шлюзе, правила gateway/modsecurity/main.conf
+# ЭТАП 9. Мониторинг (docs/09-monitoring.md): Prometheus http://localhost:9090,
+#   Grafana http://localhost:3000 (admin / admin123), экспортёры Linux/PostgreSQL/Redis/nginx
+# ЭТАП 10. Мониторинг ИБ (docs/10-siem-logging.md): логи всех контейнеров -> Logstash ->
+#   Elasticsearch -> Kibana http://localhost:5601; алерты — ElastAlert2
+
+x-firewall: &firewall
+  build: ./firewall
+  cap_add: [NET_ADMIN]              # право менять сетевые правила (iptables)
+  restart: unless-stopped
+
+# ---------- общие настройки ----------
+# Этап 10: журналы каждого контейнера Docker отправляет в Logstash (формат GELF по UDP).
+# Команда docker compose logs при этом продолжает работать (локальная копия журнала).
+x-logging: &logging
+  driver: gelf
+  options:
+    gelf-address: "udp://127.0.0.1:12201"
+    labels: com.docker.compose.service   # имя сервиса попадёт в поле service
+    tag: "{{.Name}}"
+
+x-pg-env: &pg-env
+  POSTGRES_USER: shop
+  POSTGRES_PASSWORD: shop
+  POSTGRES_DB: shop
+  POSTGRES_INITDB_ARGS: "--data-checksums --encoding=UTF8"
+
+x-pg-image: &pg-image
+  build: ./db
+  image: grocery-shop-final/postgres-ha
+
+# оба узла PostgreSQL в одной строке: клиент сам выбирает тот, что сейчас primary (read-write)
+x-database-url: &database-url "postgresql://shop:shop@postgres-1:5432,postgres-2:5432/shop?target_session_attrs=read-write&connect_timeout=3"
+x-redis-url: &redis-url "redis://redis:6379/0?socket_connect_timeout=3&socket_timeout=3"
+x-jwt-secret: &jwt-secret "grocery-shop-jwt-secret-change-me"   # общий секрет подписи токенов (этап 7)
+x-rabbitmq-urls: &rabbitmq-urls "amqp://guest:guest@rabbitmq-1:5672/%2F?socket_timeout=3&stack_timeout=5&connection_attempts=1,amqp://guest:guest@rabbitmq-2:5672/%2F?socket_timeout=3&stack_timeout=5&connection_attempts=1,amqp://guest:guest@rabbitmq-3:5672/%2F?socket_timeout=3&stack_timeout=5&connection_attempts=1"
+
+x-rabbitmq: &rabbitmq
+  image: rabbitmq:3.13-management
+  restart: unless-stopped
+  environment:
+    # общий секрет узлов кластера (erlang cookie) для сервера и консольных утилит
+    RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: "-setcookie grocery-shop-cookie"
+    RABBITMQ_CTL_ERL_ARGS: "-setcookie grocery-shop-cookie"
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+    interval: 10s
+    timeout: 10s
+    retries: 30
+    start_period: 20s
+
+x-catalog: &catalog
+  build: ./catalog-service
+  image: grocery-shop-final/catalog-service
+  restart: unless-stopped
+  depends_on:
+    postgres-1: { condition: service_healthy }
+    redis: { condition: service_healthy }
 
 services:
 
-  # ---------- Инфраструктура (готовые образы с Docker Hub) ----------
+  # ======================= Сегмент data: PostgreSQL (этап 5) =======================
 
-  postgres:                         # База данных
-    image: postgres:16-alpine
+  postgres-1:                       # узел 1, при первом запуске — primary (master)
+    logging: *logging
+    <<: *pg-image
+    hostname: postgres-1
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: shop
-      POSTGRES_PASSWORD: shop
-      POSTGRES_DB: shop
+      <<: *pg-env
+      PG_PEER: postgres-2
+      PG_INITIAL_ROLE: primary
     volumes:
-      - pgdata:/var/lib/postgresql/data   # данные сохраняются между перезапусками
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro   # схема БД, выполняется при первом запуске
-    healthcheck:                    # Docker регулярно проверяет, что БД готова принимать запросы
+      - pg1data:/var/lib/postgresql/data
+    healthcheck:
       test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
+      start_period: 20s
+    networks:
+      data: { ipv4_address: 10.20.3.31 }
+
+  postgres-2:                       # узел 2, при первом запуске — standby (горячий резерв)
+    logging: *logging
+    <<: *pg-image
+    hostname: postgres-2
+    restart: unless-stopped
+    environment:
+      <<: *pg-env
+      PG_PEER: postgres-1
+      PG_INITIAL_ROLE: standby
+    volumes:
+      - pg2data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shop -d shop"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    depends_on:
+      postgres-1: { condition: service_healthy }
+    networks:
+      data: { ipv4_address: 10.20.3.34 }
+
+  pg-failover:                      # следит за узлами и переключает на standby при падении primary
+    logging: *logging
+    <<: *pg-image
+    entrypoint: ["pg-failover.sh"]
+    command: []
+    restart: unless-stopped
+    environment:
+      <<: *pg-env
+      CHECK_INTERVAL: "2"
+      FAIL_LIMIT: "3"
+    depends_on:
+      postgres-1: { condition: service_healthy }
+    networks:
+      data: { ipv4_address: 10.20.3.35 }
+
+  pg-backup:                        # резервные копии в папку backups/ проекта
+    logging: *logging
+    <<: *pg-image
+    entrypoint: ["pg-backup.sh"]
+    command: ["daemon"]
+    restart: unless-stopped
+    environment:
+      <<: *pg-env
+      BACKUP_INTERVAL: "21600"      # автоматически каждые 6 часов
+      BACKUP_KEEP: "10"
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      postgres-1: { condition: service_healthy }
+    networks:
+      data: { ipv4_address: 10.20.3.38 }
+
+  # ======================= Сегмент data: Redis =======================
 
   redis:                            # Кэш и хранилище корзин
+    logging: *logging
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      data: { ipv4_address: 10.20.3.32 }
 
-  rabbitmq:                         # Брокер сообщений
-    image: rabbitmq:3-management    # "management" = с веб-панелью
+  # ======================= Сегменты data + mgmt: кластер RabbitMQ (этап 5) =======================
+
+  rabbitmq-1:
+    logging: *logging
+    <<: *rabbitmq
+    hostname: rabbitmq-1
+    volumes:
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbit1data:/var/lib/rabbitmq
     ports:
-      - "15672:15672"               # веб-панель: http://localhost:15672 (guest / guest)
+      - "127.0.0.1:15672:15672"     # веб-панель узла 1: http://localhost:15672 (guest / guest), только с этого компьютера
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      # «здоров», когда в кластере все три узла — только тогда стартуют сервисы
+      test: ["CMD-SHELL", "rabbitmqctl -q await_online_nodes 3 --timeout 5"]
       interval: 10s
-      timeout: 10s
-      retries: 12
+      timeout: 15s
+      retries: 40
+      start_period: 30s
+    networks:
+      data: { ipv4_address: 10.20.3.33 }
+      mgmt: { ipv4_address: 10.20.5.33 }
 
-  # ---------- Наши микросервисы (собираются из папок проекта) ----------
-
-  catalog-service:
-    build: ./catalog-service
-    environment:
-      DATABASE_URL: postgresql://shop:shop@postgres:5432/shop
-      REDIS_URL: redis://redis:6379/0
+  rabbitmq-2:
+    logging: *logging
+    <<: *rabbitmq
+    hostname: rabbitmq-2
+    # узлы 2 и 3 стартуют чуть позже и присоединяются к узлу 1
+    entrypoint: ["sh", "-c", "sleep 15; exec docker-entrypoint.sh rabbitmq-server"]
+    volumes:
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbit2data:/var/lib/rabbitmq
     ports:
-      - "8001:8000"                 # Swagger: http://localhost:8001/docs
-    depends_on:                     # не стартовать, пока БД и Redis не готовы
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+      - "127.0.0.1:15673:15672"     # веб-панель узла 2: http://localhost:15673
+    depends_on: [rabbitmq-1]
+    networks:
+      data: { ipv4_address: 10.20.3.36 }
+      mgmt: { ipv4_address: 10.20.5.36 }
+
+  rabbitmq-3:
+    logging: *logging
+    <<: *rabbitmq
+    hostname: rabbitmq-3
+    entrypoint: ["sh", "-c", "sleep 15; exec docker-entrypoint.sh rabbitmq-server"]
+    volumes:
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - rabbit3data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15674:15672"     # веб-панель узла 3: http://localhost:15674
+    depends_on: [rabbitmq-1]
+    networks:
+      data: { ipv4_address: 10.20.3.37 }
+      mgmt: { ipv4_address: 10.20.5.37 }
+
+  # ======================= Сегменты app + data: каталог в трёх копиях (этап 6) =======================
+
+  catalog-1:
+    logging: *logging
+    <<: *catalog
+    environment: { DATABASE_URL: *database-url, REDIS_URL: *redis-url, JWT_SECRET: *jwt-secret, ROOT_PATH: /catalog-api, INSTANCE_NAME: catalog-1 }
+    networks:
+      app: { ipv4_address: 10.20.2.21 }
+      data: { ipv4_address: 10.20.3.21 }
+
+  catalog-2:
+    logging: *logging
+    <<: *catalog
+    environment: { DATABASE_URL: *database-url, REDIS_URL: *redis-url, JWT_SECRET: *jwt-secret, ROOT_PATH: /catalog-api, INSTANCE_NAME: catalog-2 }
+    networks:
+      app: { ipv4_address: 10.20.2.26 }
+      data: { ipv4_address: 10.20.3.26 }
+
+  catalog-3:
+    logging: *logging
+    <<: *catalog
+    environment: { DATABASE_URL: *database-url, REDIS_URL: *redis-url, JWT_SECRET: *jwt-secret, ROOT_PATH: /catalog-api, INSTANCE_NAME: catalog-3 }
+    networks:
+      app: { ipv4_address: 10.20.2.27 }
+      data: { ipv4_address: 10.20.3.27 }
+
+  catalog-lb:                       # HAProxy: раздаёт запросы трём копиям каталога
+    logging: *logging
+    image: haproxy:2.8-alpine
+    restart: unless-stopped
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:8404:8404"       # статистика HAProxy: http://localhost:8404/stats (только с этого компьютера)
+    depends_on: [catalog-1, catalog-2, catalog-3]
+    networks:
+      app: { ipv4_address: 10.20.2.30 }
+
+  # ======================= Сегменты app + data: остальные сервисы =======================
 
   cart-service:
+    logging: *logging
     build: ./cart-service
+    restart: unless-stopped
     environment:
-      REDIS_URL: redis://redis:6379/0
-      CATALOG_URL: http://catalog-service:8000
-    ports:
-      - "8002:8000"                 # Swagger: http://localhost:8002/docs
+      REDIS_URL: *redis-url
+      CATALOG_URL: http://catalog-lb:8000
+      ROOT_PATH: /cart-api          # Swagger: https://localhost:8443/cart-api/docs
     depends_on:
-      redis:
-        condition: service_healthy
-      catalog-service:
-        condition: service_started
+      redis: { condition: service_healthy }
+      catalog-lb: { condition: service_started }
+    networks:
+      app:
+        ipv4_address: 10.20.2.22
+        aliases: [cart-api]
+      data: { ipv4_address: 10.20.3.22 }
 
   order-service:
+    logging: *logging
     build: ./order-service
+    restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://shop:shop@postgres:5432/shop
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/%2F
-      CATALOG_URL: http://catalog-service:8000
-      CART_URL: http://cart-service:8000
-    ports:
-      - "8003:8000"                 # Swagger: http://localhost:8003/docs
+      DATABASE_URL: *database-url
+      RABBITMQ_URLS: *rabbitmq-urls
+      CATALOG_URL: http://catalog-lb:8000
+      CART_URL: http://cart-api:8000
+      ROOT_PATH: /order-api         # Swagger: https://localhost:8443/order-api/docs
     depends_on:
-      postgres:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-      catalog-service:
-        condition: service_started
-      cart-service:
-        condition: service_started
+      postgres-1: { condition: service_healthy }
+      rabbitmq-1: { condition: service_healthy }
+      catalog-lb: { condition: service_started }
+      cart-service: { condition: service_started }
+    networks:
+      app:
+        ipv4_address: 10.20.2.23
+        aliases: [order-api]
+      data: { ipv4_address: 10.20.3.23 }
+
+  auth-service:                     # Пользователи, роли и права, выдача токенов (этап 7)
+    logging: *logging
+    build: ./auth-service
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: *database-url
+      JWT_SECRET: *jwt-secret
+      TOKEN_TTL_SECONDS: "3600"
+      ADMIN_USERNAME: admin         # первый администратор создаётся при запуске
+      ADMIN_PASSWORD: admin123
+      ROOT_PATH: /auth-api          # Swagger: https://localhost:8443/auth-api/docs
+    depends_on:
+      postgres-1: { condition: service_healthy }
+    networks:
+      app:
+        ipv4_address: 10.20.2.25
+        aliases: [auth-api]
+      data: { ipv4_address: 10.20.3.25 }
 
   notification-service:
+    logging: *logging
     build: ./notification-service
+    restart: unless-stopped
     environment:
-      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/%2F
+      RABBITMQ_URLS: *rabbitmq-urls
     depends_on:
-      rabbitmq:
-        condition: service_healthy
+      rabbitmq-1: { condition: service_healthy }
+    networks:
+      data: { ipv4_address: 10.20.3.24 }
 
-  frontend:                         # Веб-интерфейс магазина (отдельный микросервис)
+  # ======================= Сегменты dmz + app =======================
+
+  frontend:                         # Веб-интерфейс магазина
+    logging: *logging
     build: ./frontend
-    # порт наружу не открываем: страница доступна через gateway, http://localhost:8080
+    restart: unless-stopped
+    networks:
+      dmz: { ipv4_address: 10.20.1.11 }
 
-  gateway:                          # API gateway — единая точка входа
-    image: nginx:alpine
+  certs:                            # Выпуск TLS-сертификата (этап 7): создаёт certs/ и завершается
+    logging: *logging
+    build: ./tls
+    restart: "no"
     volumes:
-      - ./gateway/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/certs
+    network_mode: none
+
+  gateway:                          # Единая точка входа: https://localhost:8443 (этапы 7–8: TLS, ACL, WAF)
+    logging: *logging
+    build: ./gateway
+    image: grocery-shop-final/gateway
+    restart: unless-stopped
+    volumes:
+      - ./gateway/nginx.conf:/etc/nginx/conf.d/gateway.conf:ro
+      - ./gateway/modsecurity:/etc/nginx/modsecurity:ro
+      - ./certs:/certs:ro
     ports:
-      - "8080:80"                   # http://localhost:8080 — магазин и API
+      - "8080:80"                   # http — только перенаправление на https
+      - "8443:443"                  # https — магазин и API
     depends_on:
-      - frontend
-      - catalog-service
-      - cart-service
-      - order-service
+      certs: { condition: service_completed_successfully }
+      frontend: { condition: service_started }
+      catalog-lb: { condition: service_started }
+      cart-service: { condition: service_started }
+      order-service: { condition: service_started }
+      auth-service: { condition: service_started }
+    networks:
+      dmz: { ipv4_address: 10.20.1.10 }
+      app: { ipv4_address: 10.20.2.10 }
+
+  tester:                           # «Посторонний клиент» в dmz — для проверки правил
+    logging: *logging
+    build: ./firewall
+    command: ["sleep", "infinity"]
+    volumes:
+      - ./certs:/certs:ro            # корневой сертификат CA для проверки HTTPS (tls-check)
+    networks:
+      dmz: { ipv4_address: 10.20.1.99 }
+
+  attacker:                         # «Злоумышленник» из блок-листа шлюза (ACL, этап 7)
+    logging: *logging
+    build: ./firewall
+    command: ["sleep", "infinity"]
+    networks:
+      dmz: { ipv4_address: 10.20.1.66 }
+
+  loadtest:                         # Нагрузочный тест (этап 6): docker compose run --rm loadtest
+    logging: *logging
+    image: locustio/locust
+    profiles: ["loadtest"]
+    volumes:
+      - ./loadtest:/mnt/locust
+    command: >
+      -f /mnt/locust/locustfile.py --host http://catalog-lb:8000
+      --headless --users 100 --spawn-rate 20 --run-time 60s
+      --html /mnt/locust/report.html --only-summary
+    networks:
+      app: { ipv4_address: 10.20.2.98 }
+
+  # ======================= Сегмент mon: технический мониторинг (этап 9) =======================
+  # Prometheus собирает метрики со всех компонентов, Grafana рисует графики.
+  # docs/09-monitoring.md
+
+  prometheus:                       # http://localhost:9090
+    logging: *logging
+    image: prom/prometheus:v2.54.1
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.enable-lifecycle      # позволяет перечитать конфиг: curl -X POST localhost:9090/-/reload
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    networks:
+      mon:  { ipv4_address: 10.20.4.40 }
+      app:  { ipv4_address: 10.20.2.40 }   # метрики сервисов и HAProxy
+      data: { ipv4_address: 10.20.3.40 }   # метрики RabbitMQ, notification, экспортёров
+
+  grafana:                          # http://localhost:3000  (admin / admin123)
+    logging: *logging
+    image: grafana/grafana:11.2.0
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/grocery-shop.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro   # источники данных и дашборды подключаются сами
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus]
+    networks:
+      mon: { ipv4_address: 10.20.4.46 }
+
+  node-exporter:                    # метрики Linux: процессор, память, диск, сеть
+    logging: *logging
+    image: prom/node-exporter:v1.8.2
+    restart: unless-stopped
+    pid: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+)($$|/)
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    networks:
+      mon: { ipv4_address: 10.20.4.44 }
+
+  postgres-exporter-1:              # метрики PostgreSQL узла postgres-1
+    logging: *logging
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: postgresql://shop:shop@10.20.3.31:5432/shop?sslmode=disable&connect_timeout=3
+    networks:
+      data: { ipv4_address: 10.20.3.41 }
+
+  postgres-exporter-2:              # метрики PostgreSQL узла postgres-2
+    logging: *logging
+    image: prometheuscommunity/postgres-exporter:v0.15.0
+    restart: unless-stopped
+    environment:
+      DATA_SOURCE_NAME: postgresql://shop:shop@10.20.3.34:5432/shop?sslmode=disable&connect_timeout=3
+    networks:
+      data: { ipv4_address: 10.20.3.42 }
+
+  redis-exporter:                   # метрики Redis
+    logging: *logging
+    image: oliver006/redis_exporter:v1.62.0
+    restart: unless-stopped
+    environment:
+      REDIS_ADDR: redis://10.20.3.32:6379
+    networks:
+      data: { ipv4_address: 10.20.3.43 }
+
+  nginx-exporter:                   # метрики шлюза nginx (страница stub_status, порт 8081)
+    logging: *logging
+    image: nginx/nginx-prometheus-exporter:1.3.0
+    restart: unless-stopped
+    command: ["--nginx.scrape-uri=http://10.20.1.10:8081/stub_status"]
+    depends_on: [gateway]
+    networks:
+      mon: { ipv4_address: 10.20.4.45 }
+      dmz: { ipv4_address: 10.20.1.45 }
+
+  # ======================= Сегмент mon: мониторинг ИБ — ELK (этап 10) =======================
+  # Логи всех контейнеров уходят в Logstash (драйвер журналов gelf, см. x-logging),
+  # Logstash разбирает их и кладёт в Elasticsearch, Kibana — поиск и просмотр,
+  # ElastAlert2 — алерт о сбое и варнинг о нештатной ситуации. docs/10-siem-logging.md
+
+  elasticsearch:                    # хранилище логов: http://localhost:9200
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"   # учебный стенд: доступ к ES только с этого компьютера и из сегмента mon
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    ports:
+      - "127.0.0.1:9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+    networks:
+      mon: { ipv4_address: 10.20.4.50 }
+
+  logstash:                         # приём и разбор логов (порт 12201/udp, формат GELF)
+    image: docker.elastic.co/logstash/logstash:8.15.3
+    restart: unless-stopped
+    environment:
+      LS_JAVA_OPTS: -Xms256m -Xmx256m
+    volumes:
+      - ./monitoring/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./monitoring/logstash/config/shop-logs-template.json:/usr/share/logstash/config/shop-logs-template.json:ro
+      - ./monitoring/logstash/pipeline:/usr/share/logstash/pipeline:ro
+    ports:
+      - "127.0.0.1:12201:12201/udp" # сюда Docker отправляет логи всех контейнеров
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    networks:
+      mon: { ipv4_address: 10.20.4.52 }
+
+  kibana:                           # просмотр логов: http://localhost:5601
+    image: docker.elastic.co/kibana/kibana:8.15.3
+    restart: unless-stopped
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports:
+      - "127.0.0.1:5601:5601"
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    networks:
+      mon: { ipv4_address: 10.20.4.51 }
+
+  kibana-setup:                     # один раз создаёт в Kibana представления данных и сохранённые поиски
+    logging: *logging
+    image: curlimages/curl:8.10.1
+    restart: "no"
+    entrypoint: ["sh", "/setup/setup.sh"]
+    volumes:
+      - ./monitoring/kibana:/setup:ro
+    depends_on: [kibana]
+    networks:
+      mon: { ipv4_address: 10.20.4.54 }
+
+  elastalert:                       # алерты по логам (правила monitoring/elastalert/rules)
+    logging: *logging
+    image: jertel/elastalert2:2.20.0
+    restart: unless-stopped
+    command: ["--verbose"]
+    volumes:
+      - ./monitoring/elastalert/config.yaml:/opt/elastalert/config.yaml:ro
+      - ./monitoring/elastalert/rules:/opt/elastalert/rules:ro
+    depends_on:
+      elasticsearch: { condition: service_healthy }
+    networks:
+      mon: { ipv4_address: 10.20.4.53 }
+
+  # ======================= Firewall (этап 4) =======================
+  # Каждый fw-* работает в сетевом пространстве своего сервиса (network_mode)
+  # и пропускает к нему только разрешённые подключения из firewall/rules/*.rules
+
+  fw-postgres-1:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:postgres-1"
+    environment: { FW_PROFILE: postgres }
+    depends_on: [postgres-1]
+
+  fw-postgres-2:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:postgres-2"
+    environment: { FW_PROFILE: postgres }
+    depends_on: [postgres-2]
+
+  fw-redis:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:redis"
+    environment: { FW_PROFILE: redis }
+    depends_on: [redis]
+
+  fw-rabbitmq-1:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:rabbitmq-1"
+    environment: { FW_PROFILE: rabbitmq }
+    depends_on: [rabbitmq-1]
+
+  fw-rabbitmq-2:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:rabbitmq-2"
+    environment: { FW_PROFILE: rabbitmq }
+    depends_on: [rabbitmq-2]
+
+  fw-rabbitmq-3:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:rabbitmq-3"
+    environment: { FW_PROFILE: rabbitmq }
+    depends_on: [rabbitmq-3]
+
+  fw-catalog-1:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:catalog-1"
+    environment: { FW_PROFILE: catalog }
+    depends_on: [catalog-1]
+
+  fw-catalog-2:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:catalog-2"
+    environment: { FW_PROFILE: catalog }
+    depends_on: [catalog-2]
+
+  fw-catalog-3:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:catalog-3"
+    environment: { FW_PROFILE: catalog }
+    depends_on: [catalog-3]
+
+  fw-catalog-lb:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:catalog-lb"
+    environment: { FW_PROFILE: catalog-lb }
+    depends_on: [catalog-lb]
+
+  fw-cart:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:cart-service"
+    environment: { FW_PROFILE: cart }
+    depends_on: [cart-service]
+
+  fw-order:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:order-service"
+    environment: { FW_PROFILE: order }
+    depends_on: [order-service]
+
+  fw-auth:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:auth-service"
+    environment: { FW_PROFILE: auth }
+    depends_on: [auth-service]
+
+  fw-notification:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:notification-service"
+    environment: { FW_PROFILE: notification }
+    depends_on: [notification-service]
+
+  fw-frontend:
+    logging: *logging
+    <<: *firewall
+    network_mode: "service:frontend"
+    environment: { FW_PROFILE: frontend }
+    depends_on: [frontend]
+
+networks:
+  dmz:
+    ipam: { config: [ { subnet: 10.20.1.0/24 } ] }
+  app:
+    ipam: { config: [ { subnet: 10.20.2.0/24 } ] }
+  data:
+    internal: true                  # из сегмента данных нет выхода наружу
+    ipam: { config: [ { subnet: 10.20.3.0/24 } ] }
+  mon:                              # мониторинг: Prometheus, Grafana, ELK (этапы 9–10)
+    ipam: { config: [ { subnet: 10.20.4.0/24 } ] }
+  mgmt:
+    ipam: { config: [ { subnet: 10.20.5.0/24 } ] }
 
 volumes:
-  pgdata:
+  pg1data:
+  pg2data:
+  rabbit1data:
+  rabbit2data:
+  rabbit3data:
+  promdata:
+  grafanadata:
+  esdata:

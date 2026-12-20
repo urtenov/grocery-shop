@@ -1,0 +1,5 @@
+# Настройки Logstash (этап 10)
+http.host: "0.0.0.0"
+pipeline.ecs_compatibility: disabled   # оставляем привычные имена полей (service, level, message)
+config.reload.automatic: true          # правки в pipeline/*.conf применяются без перезапуска
+xpack.monitoring.enabled: false

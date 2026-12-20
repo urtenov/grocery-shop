@@ -1,0 +1,26 @@
+{
+ "attributes": {
+  "title": "Сбои компонентов (ERROR и потеря связи)",
+  "columns": [
+   "service",
+   "level",
+   "message"
+  ],
+  "sort": [
+   [
+    "@timestamp",
+    "desc"
+   ]
+  ],
+  "kibanaSavedObjectMeta": {
+   "searchSourceJSON": "{\"query\": {\"query\": \"tags:failure or level:ERROR\", \"language\": \"kuery\"}, \"filter\": [], \"indexRefName\": \"kibanaSavedObjectMeta.searchSourceJSON.index\"}"
+  }
+ },
+ "references": [
+  {
+   "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
+   "type": "index-pattern",
+   "id": "shop-logs"
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+# Дашборды из папки /var/lib/grafana/dashboards (monitoring/grafana/dashboards) загружаются сами
+apiVersion: 1
+providers:
+  - name: grocery-shop
+    folder: "Магазин"
+    type: file
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards

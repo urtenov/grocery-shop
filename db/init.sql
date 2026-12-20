@@ -51,3 +51,27 @@ INSERT INTO products (name, category, price, stock) VALUES
     ('Картофель, 1 кг',        'Фрукты и овощи',     45.00, 50),
     ('Яйца С1, 10 шт',         'Яйца',              109.00, 12),
     ('Гречка, 900 г',          'Крупы',              99.00,  3);
+
+-- ---------- Пользователи и роли (этап 7, auth-service) ----------
+-- Права роли — список строк. Сервисы проверяют нужное право в токене пользователя.
+CREATE TABLE IF NOT EXISTS roles (
+    name        TEXT PRIMARY KEY,
+    description TEXT NOT NULL,
+    permissions TEXT[] NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id            SERIAL PRIMARY KEY,
+    username      TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,                 -- «соль + хеш» PBKDF2, сам пароль не хранится
+    role          TEXT NOT NULL REFERENCES roles(name),
+    active        BOOLEAN NOT NULL DEFAULT TRUE, -- заблокированный пользователь не может войти
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO roles (name, description, permissions) VALUES
+    ('admin',    'Администратор: управляет пользователями и товарами', ARRAY['users:manage', 'products:write', 'orders:read_all']),
+    ('manager',  'Менеджер: управляет товарами',                       ARRAY['products:write']),
+    ('customer', 'Покупатель: оформляет заказы',                       ARRAY['orders:create'])
+ON CONFLICT (name) DO NOTHING;
+-- Администратора (логин и пароль из docker-compose.yml) создаёт auth-service при первом запуске.

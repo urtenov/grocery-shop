@@ -1,0 +1,4 @@
+# Кто может обращаться к auth-service (сегмент app, порт 8000)
+# источник      порт   описание
+10.20.2.10      8000   gateway -> auth-service
+10.20.2.40      8000   prometheus -> auth /metrics (этап 9)

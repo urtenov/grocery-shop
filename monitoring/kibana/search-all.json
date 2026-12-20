@@ -1,0 +1,26 @@
+{
+ "attributes": {
+  "title": "Все логи магазина",
+  "columns": [
+   "service",
+   "level",
+   "message"
+  ],
+  "sort": [
+   [
+    "@timestamp",
+    "desc"
+   ]
+  ],
+  "kibanaSavedObjectMeta": {
+   "searchSourceJSON": "{\"query\": {\"query\": \"\", \"language\": \"kuery\"}, \"filter\": [], \"indexRefName\": \"kibanaSavedObjectMeta.searchSourceJSON.index\"}"
+  }
+ },
+ "references": [
+  {
+   "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
+   "type": "index-pattern",
+   "id": "shop-logs"
+  }
+ ]
+}

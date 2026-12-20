@@ -1,0 +1,28 @@
+{
+ "attributes": {
+  "title": "Шлюз: заблокированные запросы 403 / 429",
+  "columns": [
+   "http.remote_addr",
+   "http.method",
+   "http.uri",
+   "http.status",
+   "http.user_agent"
+  ],
+  "sort": [
+   [
+    "@timestamp",
+    "desc"
+   ]
+  ],
+  "kibanaSavedObjectMeta": {
+   "searchSourceJSON": "{\"query\": {\"query\": \"service:gateway and http.status:(403 or 429)\", \"language\": \"kuery\"}, \"filter\": [], \"indexRefName\": \"kibanaSavedObjectMeta.searchSourceJSON.index\"}"
+  }
+ },
+ "references": [
+  {
+   "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
+   "type": "index-pattern",
+   "id": "shop-logs"
+  }
+ ]
+}

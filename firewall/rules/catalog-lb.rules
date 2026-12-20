@@ -1,0 +1,9 @@
+# Кто может обращаться к балансировщику каталога catalog-lb (HAProxy, сегмент app)
+# источник      порт   описание
+10.20.2.10      8000   gateway -> catalog-lb
+10.20.2.22      8000   cart-service -> catalog-lb
+10.20.2.23      8000   order-service -> catalog-lb
+10.20.2.98      8000   loadtest (Locust) -> catalog-lb
+10.20.2.1       8404   admin host -> HAProxy stats
+external        8404   admin host -> HAProxy stats (port forward)
+10.20.2.40      8404   prometheus -> HAProxy /metrics (этап 9)

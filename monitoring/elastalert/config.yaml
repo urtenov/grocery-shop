@@ -1,0 +1,18 @@
+# ElastAlert2 — оповещения по логам из Elasticsearch (этап 10)
+# Правила лежат в папке rules/: каждый файл — одно правило.
+rules_folder: /opt/elastalert/rules
+
+run_every:          # как часто проверять правила
+  seconds: 10
+buffer_time:        # за какой период смотреть логи при каждой проверке
+  minutes: 5
+
+es_host: elasticsearch
+es_port: 9200
+
+# сюда ElastAlert2 записывает свою историю, в том числе сработавшие алерты
+# (в Kibana: представление «Сработавшие алерты (ElastAlert)»)
+writeback_index: elastalert_status
+
+alert_time_limit:   # повторять неотправленный алерт не дольше суток
+  days: 1

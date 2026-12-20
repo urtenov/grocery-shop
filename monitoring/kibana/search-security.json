@@ -1,0 +1,28 @@
+{
+ "attributes": {
+  "title": "ИБ: события безопасности (WAF, ACL, входы, RBAC)",
+  "columns": [
+   "service",
+   "level",
+   "http.remote_addr",
+   "waf.msg",
+   "message"
+  ],
+  "sort": [
+   [
+    "@timestamp",
+    "desc"
+   ]
+  ],
+  "kibanaSavedObjectMeta": {
+   "searchSourceJSON": "{\"query\": {\"query\": \"tags:security\", \"language\": \"kuery\"}, \"filter\": [], \"indexRefName\": \"kibanaSavedObjectMeta.searchSourceJSON.index\"}"
+  }
+ },
+ "references": [
+  {
+   "name": "kibanaSavedObjectMeta.searchSourceJSON.index",
+   "type": "index-pattern",
+   "id": "shop-logs"
+  }
+ ]
+}

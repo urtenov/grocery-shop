@@ -1,0 +1,9 @@
+{
+ "data_view": {
+  "id": "elastalert",
+  "title": "elastalert_status",
+  "name": "Сработавшие алерты (ElastAlert)",
+  "timeFieldName": "@timestamp"
+ },
+ "override": true
+}

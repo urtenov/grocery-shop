@@ -1,0 +1,94 @@
+# =====================================================================
+# Правила тревог Prometheus (этап 9). Смотреть: http://localhost:9090/alerts
+#   inactive — всё хорошо, pending — условие выполняется, ждём for,
+#   firing — тревога сработала.
+# =====================================================================
+groups:
+  - name: availability
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} ({{ $labels.job }}) не отвечает"
+          description: "Prometheus не может забрать метрики уже 30 секунд: сервис упал или закрыт firewall."
+
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 15s
+        labels: { severity: critical }
+        annotations:
+          summary: "Экспортёр не может подключиться к {{ $labels.instance }}"
+
+      - alert: NoPostgresPrimary
+        expr: count(pg_up == 1 and on(instance) pg_replication_is_replica == 0) == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "Нет ни одного PostgreSQL в роли master — запись в базу невозможна"
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 15s
+        labels: { severity: critical }
+        annotations:
+          summary: "Redis недоступен — корзины и кэш каталога не работают"
+
+      - alert: HAProxyBackendServerDown
+        expr: haproxy_server_status{state="DOWN"} == 1
+        for: 10s
+        labels: { severity: warning }
+        annotations:
+          summary: "HAProxy исключил {{ $labels.server }} из балансировки"
+
+      - alert: RabbitMQNodeMissing
+        expr: count(up{job="rabbitmq"} == 1) < 3
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "В кластере RabbitMQ работает меньше 3 узлов"
+
+  - name: application
+    rules:
+      - alert: HighErrorRate
+        expr: sum by (service) (rate(http_requests_total{status=~"5.."}[1m])) > 0.1
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }}: больше 0.1 ошибок 5xx в секунду"
+
+      - alert: SlowResponses
+        expr: histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.service }}: 95% запросов дольше 1 секунды"
+
+      - alert: RabbitMQEventsFailing
+        expr: increase(shop_events_published_total{result="error"}[5m]) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Заказы оформляются, но события не уходят в RabbitMQ"
+
+      - alert: LowStock
+        expr: max by (product) (shop_product_stock) < 5
+        labels: { severity: info }
+        annotations:
+          summary: "Заканчивается товар «{{ $labels.product }}»: осталось {{ $value }} шт."
+
+  - name: host
+    rules:
+      - alert: HostHighCpu
+        expr: 100 * (1 - avg(rate(node_cpu_seconds_total{mode="idle"}[2m]))) > 90
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Загрузка процессора выше 90%"
+
+      - alert: HostLowMemory
+        expr: 100 * node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 10
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "Свободной памяти меньше 10%"

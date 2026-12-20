@@ -1,0 +1,16 @@
+# Кто может подключаться к узлам RabbitMQ (все три узла)
+# источник      порт    описание
+# узлы кластера обмениваются данными между собой на нескольких портах (4369, 25672 и др.)
+10.20.3.33      all     rabbitmq-1 cluster peer
+10.20.3.36      all     rabbitmq-2 cluster peer
+10.20.3.37      all     rabbitmq-3 cluster peer
+# узлы есть и в сегменте mgmt, поэтому друг к другу они могут обращаться и по этим адресам
+10.20.5.33      all     rabbitmq-1 cluster peer (mgmt)
+10.20.5.36      all     rabbitmq-2 cluster peer (mgmt)
+10.20.5.37      all     rabbitmq-3 cluster peer (mgmt)
+10.20.3.23      5672    order-service -> rabbitmq (publish)
+10.20.3.24      5672    notification-service -> rabbitmq (consume)
+# веб-панель управления: только с компьютера администратора через сегмент mgmt
+10.20.5.1       15672   admin host -> rabbitmq UI
+external        15672   admin host -> rabbitmq UI (port forward)
+10.20.3.40      15692  prometheus -> rabbitmq /metrics (этап 9)

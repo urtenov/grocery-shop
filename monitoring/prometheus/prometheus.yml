@@ -1,0 +1,91 @@
+# =====================================================================
+# Prometheus — сбор метрик (этап 9)
+#   Веб-интерфейс:   http://localhost:9090  (Status -> Targets — все цели)
+#   Перечитать файл без перезапуска:
+#     curl -X POST http://localhost:9090/-/reload
+#
+# Prometheus сам ходит к каждой цели и забирает страницу /metrics (pull-модель).
+# Адреса указаны статическими IP: так firewall-правила сервисов (firewall/rules)
+# точно совпадают с адресом, с которого приходит Prometheus:
+#   10.20.2.40 — в сегменте app, 10.20.3.40 — в сегменте data, 10.20.4.40 — mon.
+# =====================================================================
+global:
+  scrape_interval: 15s          # как часто собирать метрики
+  evaluation_interval: 15s      # как часто проверять правила тревог
+  external_labels:
+    project: grocery-shop
+
+rule_files:
+  - /etc/prometheus/alerts.yml  # правила тревог: Alerts в веб-интерфейсе
+
+scrape_configs:
+  # ---------- сам Prometheus ----------
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # ---------- Linux (хост, на котором работает Docker) ----------
+  - job_name: node
+    static_configs:
+      - targets: ["10.20.4.44:9100"]
+        labels: { instance: docker-host }
+
+  # ---------- PostgreSQL: по экспортёру на каждый узел ----------
+  - job_name: postgres
+    static_configs:
+      - targets: ["10.20.3.41:9187"]
+        labels: { instance: postgres-1 }
+      - targets: ["10.20.3.42:9187"]
+        labels: { instance: postgres-2 }
+
+  # ---------- Redis ----------
+  - job_name: redis
+    static_configs:
+      - targets: ["10.20.3.43:9121"]
+        labels: { instance: redis }
+
+  # ---------- RabbitMQ: встроенный плагин rabbitmq_prometheus ----------
+  - job_name: rabbitmq
+    static_configs:
+      - targets: ["10.20.3.33:15692"]
+        labels: { instance: rabbitmq-1 }
+      - targets: ["10.20.3.36:15692"]
+        labels: { instance: rabbitmq-2 }
+      - targets: ["10.20.3.37:15692"]
+        labels: { instance: rabbitmq-3 }
+
+  # ---------- HAProxy: встроенный экспортёр (haproxy.cfg, frontend stats) ----------
+  - job_name: haproxy
+    static_configs:
+      - targets: ["10.20.2.30:8404"]
+        labels: { instance: catalog-lb }
+
+  # ---------- nginx (шлюз): экспортёр читает страницу stub_status ----------
+  - job_name: nginx
+    static_configs:
+      - targets: ["10.20.4.45:9113"]
+        labels: { instance: gateway }
+
+  # ---------- Наши микросервисы: метрики из кода (prometheus_client) ----------
+  - job_name: shop-services
+    static_configs:
+      - targets: ["10.20.2.21:8000"]
+        labels: { instance: catalog-1 }
+      - targets: ["10.20.2.26:8000"]
+        labels: { instance: catalog-2 }
+      - targets: ["10.20.2.27:8000"]
+        labels: { instance: catalog-3 }
+      - targets: ["10.20.2.22:8000"]
+        labels: { instance: cart-service }
+      - targets: ["10.20.2.23:8000"]
+        labels: { instance: order-service }
+      - targets: ["10.20.2.25:8000"]
+        labels: { instance: auth-service }
+      - targets: ["10.20.3.24:8000"]
+        labels: { instance: notification-service }
+
+  # ---------- Grafana ----------
+  - job_name: grafana
+    static_configs:
+      - targets: ["10.20.4.46:3000"]
+        labels: { instance: grafana }

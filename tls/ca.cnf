@@ -1,0 +1,28 @@
+# Настройки учебного удостоверяющего центра (CA) магазина для `openssl ca`
+[ ca ]
+default_ca = shop_ca
+
+[ shop_ca ]
+dir              = /certs/ca
+database         = $dir/index.txt        # журнал выданных и отозванных сертификатов
+new_certs_dir    = $dir/issued
+serial           = $dir/serial
+crlnumber        = $dir/crlnumber
+certificate      = /certs/ca.crt
+private_key      = $dir/ca.key
+default_md       = sha256
+default_days     = 397                    # срок сертификата сервера: 13 месяцев
+default_crl_days = 30
+policy           = policy_any
+unique_subject   = no
+copy_extensions  = none
+
+[ policy_any ]
+commonName       = supplied
+organizationName = optional
+
+[ server_ext ]
+basicConstraints     = critical, CA:FALSE
+keyUsage             = critical, digitalSignature, keyEncipherment
+extendedKeyUsage     = serverAuth
+subjectAltName       = DNS:localhost, DNS:gateway, IP:127.0.0.1, IP:::1

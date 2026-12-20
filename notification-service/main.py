@@ -14,12 +14,30 @@ import os
 import time
 
 import pika
+from prometheus_client import Counter, start_http_server
+import warnings
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [notification] %(message)s")
+warnings.filterwarnings("ignore", category=DeprecationWarning)  # pika предупреждает о будущей версии 2.0
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [notification] %(message)s")
 log = logging.getLogger("notification")
 logging.getLogger("pika").setLevel(logging.WARNING)  # убираем служебный шум библиотеки pika
 
-RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/%2F")
+# Этап 5: кластер RabbitMQ из трёх узлов — адреса через запятую
+RABBITMQ_URLS = [u.strip() for u in os.getenv("RABBITMQ_URLS", os.getenv("RABBITMQ_URL", "amqp://guest:guest@localhost:5672/%2F")).split(",") if u.strip()]
+QUEUE_ARGS = {"x-queue-type": "quorum"}  # quorum-очередь: копии на нескольких узлах
+
+def connect_rabbitmq():
+    """Подключение к кластеру RabbitMQ: пробуем узлы по очереди, пока один не ответит.
+    Если узел выключен, его имя даже не находится в DNS, поэтому перебираем сами."""
+    last_error = None
+    for url in RABBITMQ_URLS:
+        try:
+            return pika.BlockingConnection(pika.URLParameters(url))
+        except Exception as error:
+            last_error = error
+    raise last_error
+
 QUEUE = "order.created"
 
 
@@ -27,10 +45,14 @@ def connect():
     """Подключаемся к RabbitMQ, повторяя попытки, пока он не запустится."""
     while True:
         try:
-            return pika.BlockingConnection(pika.URLParameters(RABBITMQ_URL))
-        except pika.exceptions.AMQPConnectionError:
-            log.info("RabbitMQ ещё не готов, ждём...")
+            return connect_rabbitmq()
+        except Exception as error:  # брокер ещё не запустился, недоступен по сети или таймаут
+            log.info("RabbitMQ недоступен (%s), ждём...", type(error).__name__)
             time.sleep(3)
+
+
+# Этап 9: метрики для Prometheus на порту 8000 (http://notification-service:8000/metrics)
+NOTIFICATIONS = Counter("shop_notifications_sent_total", "Отправленные уведомления о заказах")
 
 
 def on_order_created(channel, method, properties, body):
@@ -51,20 +73,22 @@ def on_order_created(channel, method, properties, body):
     # Подтверждаем (ack), что сообщение обработано, — только после этого RabbitMQ удалит его из очереди.
     # Если сервис упадёт до ack, сообщение не потеряется и будет доставлено повторно.
     channel.basic_ack(delivery_tag=method.delivery_tag)
+    NOTIFICATIONS.inc()
 
 
 def main():
+    start_http_server(8000)  # страница /metrics для Prometheus
     while True:
         connection = connect()
         try:
             channel = connection.channel()
-            channel.queue_declare(queue=QUEUE, durable=True)
+            channel.queue_declare(queue=QUEUE, durable=True, arguments=QUEUE_ARGS)
             channel.basic_qos(prefetch_count=1)  # брать по одному сообщению за раз
             channel.basic_consume(queue=QUEUE, on_message_callback=on_order_created)
-            log.info("Подключились к RabbitMQ, слушаем очередь '%s'", QUEUE)
+            log.info("Подключились к RabbitMQ (узел %s), слушаем очередь '%s'", connection._impl.params.host, QUEUE)
             channel.start_consuming()
-        except pika.exceptions.AMQPConnectionError:
-            log.info("Соединение с RabbitMQ потеряно, переподключаемся...")
+        except Exception as error:
+            log.info("Соединение с RabbitMQ потеряно (%s), переподключаемся...", type(error).__name__)
             time.sleep(3)
 
 

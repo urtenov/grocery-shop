@@ -1,0 +1,9 @@
+{
+ "data_view": {
+  "id": "shop-logs",
+  "title": "shop-logs-*",
+  "name": "Логи магазина",
+  "timeFieldName": "@timestamp"
+ },
+ "override": true
+}

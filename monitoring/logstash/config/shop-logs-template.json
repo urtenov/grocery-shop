@@ -1,0 +1,46 @@
+{
+  "index_patterns": ["shop-logs-*"],
+  "priority": 200,
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "refresh_interval": "5s"
+    },
+    "mappings": {
+      "dynamic_templates": [
+        { "strings_as_keywords": { "match_mapping_type": "string", "mapping": { "type": "keyword", "ignore_above": 1024 } } }
+      ],
+      "properties": {
+        "@timestamp":     { "type": "date" },
+        "message":        { "type": "text" },
+        "service":        { "type": "keyword" },
+        "level":          { "type": "keyword" },
+        "tags":           { "type": "keyword" },
+        "container_name": { "type": "keyword" },
+        "image_name":     { "type": "keyword" },
+        "http": {
+          "properties": {
+            "status":       { "type": "integer" },
+            "bytes":        { "type": "long" },
+            "request_time": { "type": "float" },
+            "remote_addr":  { "type": "keyword" },
+            "method":       { "type": "keyword" },
+            "uri":          { "type": "keyword" },
+            "upstream":     { "type": "keyword" },
+            "user_agent":   { "type": "keyword" },
+            "time":         { "type": "keyword" }
+          }
+        },
+        "waf": {
+          "properties": {
+            "rule_id": { "type": "keyword" },
+            "msg":     { "type": "keyword" },
+            "client":  { "type": "keyword" }
+          }
+        },
+        "acl": { "properties": { "client": { "type": "keyword" } } }
+      }
+    }
+  }
+}

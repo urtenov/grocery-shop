@@ -1,0 +1,37 @@
+# =====================================================================
+# ВАРНИНГ (нештатная ситуация): с ОДНОГО адреса за минуту пришло 5 и больше
+# запросов, которые шлюз заблокировал (403 — ACL или WAF, 429 — лимит запросов).
+# Похоже на атаку или сканирование. Сервис при этом работает — это предупреждение.
+#
+# Проверка: docker compose exec tester waf-test all
+#           (или 15 раз подряд curl с адреса attacker),
+#           через 10–20 с: docker compose logs elastalert | findstr ВАРНИНГ
+# =====================================================================
+name: "ВАРНИНГ: много заблокированных запросов с одного адреса"
+type: frequency
+index: shop-logs-*
+num_events: 5
+timeframe:
+  minutes: 1
+
+filter:
+  - query:
+      query_string:
+        query: "service:gateway AND http.status:(403 OR 429)"
+
+query_key: http.remote_addr   # считаем отдельно для каждого IP
+realert:
+  minutes: 2
+
+alert_subject: "ВАРНИНГ: подозрительная активность с адреса {0}"
+alert_subject_args: [http.remote_addr]
+alert_text: |
+  ВАРНИНГ (нештатная ситуация): с адреса {0} за минуту заблокировано 5+ запросов (403/429).
+  Последний запрос: {1} {2} -> {3}
+  Что делать: посмотреть запросы этого адреса в Kibana (http.remote_addr : "{0}"),
+  при необходимости добавить адрес в блок-лист шлюза (deny в gateway/nginx.conf).
+alert_text_args: ["http.remote_addr", "http.method", "http.uri", "http.status"]
+alert_text_type: alert_text_only
+
+alert:
+  - debug
